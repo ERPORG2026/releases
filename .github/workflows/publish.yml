@@ -1,0 +1,58 @@
+name: Publish signed Android APK
+
+on:
+  push:
+    branches:
+      - 'stage/android-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zephyr-public-android-releases
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the standalone APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#stage/}
+          [[ $tag =~ ^android-([1-9][0-9]*)$ ]]
+          expected_build=${BASH_REMATCH[1]}
+          artifact="$RUNNER_TEMP/zephyr-public-android"
+          mkdir "$artifact"
+          cp release/zephyr-android.apk.sha256 release/zephyr-android-build.txt "$artifact/"
+          cat release/apk-part-* > "$artifact/zephyr-android.apk"
+          cd "$artifact"
+          sha256sum --strict -c zephyr-android.apk.sha256
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          signer=$("$tools/apksigner" verify --print-certs zephyr-android.apk |
+            sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p')
+          [[ $signer == b57c4a998d98e34882a79aa155fdb9726a22a90b42e9c64163087cb02ed5e39d ]]
+          info=$("$tools/aapt2" dump badging zephyr-android.apk)
+          package_line=${info%%$'\n'*}
+          [[ $package_line =~ ^package:\ name=\'com.zephyr.vpn\'\ versionCode=\'([1-9][0-9]*)\'\ versionName=\'([0-9]+\.[0-9]+\.[0-9]+)\' ]]
+          actual_build=${BASH_REMATCH[1]}
+          version=${BASH_REMATCH[2]}
+          [[ $actual_build == "$expected_build" ]]
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '[.[].tagName | select(test("^android-[0-9]+$")) | sub("^android-"; "") | tonumber] | max // 0')
+          (( actual_build > latest ))
+          cat > notes.md <<'NOTES'
+          Signed Zephyr APK for standalone Android installs. Verify the download with the accompanying SHA-256 file. Open Zephyr’s update prompt to download and approve the update in Android’s installer.
+          NOTES
+          gh release create "$tag" zephyr-android.apk zephyr-android.apk.sha256 zephyr-android-build.txt \
+            --repo "$GITHUB_REPOSITORY" --target main --latest \
+            --title "Zephyr Android $version (build $actual_build)" --notes-file notes.md
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
