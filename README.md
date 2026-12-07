@@ -1,4 +1,4 @@
-# Zephyr Android releases
+# Zephyr Apps releases
 
 Official signed standalone Apps and SHA-256 checksums are available
 on the [Releases page](https://github.com/ERPORG2026/zephyr-android-releases/releases).
